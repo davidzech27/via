@@ -1,0 +1,278 @@
+package main
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestValidName(t *testing.T) {
+	for name, want := range map[string]bool{"web": true, "my-app2": true, "ls": false, "setup": false, "Web": false, "a.b": false, "-a": false, "": false} {
+		if got := validName(name) == nil; got != want {
+			t.Errorf("validName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestParseLsof(t *testing.T) {
+	got := parseLsof("p12\nf3\ntIPv4\nn*:3000\nf4\ntIPv6\nn*:3000\np20\nf9\ntIPv4\nn127.0.0.1:8080\nf10\ntIPv6\nn[::1]:9000\n")
+	want := []listener{{12, "127.0.0.1", 3000}, {12, "[::1]", 3000}, {20, "127.0.0.1", 8080}, {20, "[::1]", 9000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestParseSS(t *testing.T) {
+	got := parseSS("LISTEN 0 511 0.0.0.0:3000 0.0.0.0:* users:((\"node\",pid=7,fd=20),(\"node\",pid=8,fd=20))\nLISTEN 0 5 [::]:8000 [::]:* users:((\"python3\",pid=9,fd=3))\n")
+	want := []listener{{7, "127.0.0.1", 3000}, {8, "127.0.0.1", 3000}, {9, "[::1]", 8000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestOwnedPIDs(t *testing.T) {
+	tree := map[int]procInfo{10: {1, 10}, 11: {10, 10}, 12: {11, 12}, 13: {1, 10}, 50: {1, 50}, 51: {50, 50}}
+	got := ownedPIDs(tree, 10)
+	want := map[int]bool{10: true, 11: true, 12: true, 13: true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestInject(t *testing.T) {
+	cases := map[string]string{
+		"<!doctype html><html><HEAD lang=x><title>a</title></head></html>": "<!doctype html><html><HEAD lang=x>" + scriptTag + "<title>a</title></head></html>",
+		"<header>not head</header>":                                        scriptTag + "<header>not head</header>",
+		"<!DOCTYPE html><p>hi":                                             "<!DOCTYPE html>" + scriptTag + "<p>hi",
+		"<html class=a><body>x":                                            "<html class=a>" + scriptTag + "<body>x",
+		"":                                                                 scriptTag,
+	}
+	for in, want := range cases {
+		got, err := io.ReadAll(&injectReader{src: io.NopCloser(iotestOneByte{strings.NewReader(in)})})
+		if err != nil || string(got) != want {
+			t.Errorf("inject(%q) = %q, %v", in, got, err)
+		}
+	}
+	big := strings.Repeat("x", injectLimit+5000) + "<head>"
+	got, _ := io.ReadAll(&injectReader{src: io.NopCloser(strings.NewReader(big))})
+	if len(got) != len(big)+len(scriptTag) || !strings.HasPrefix(string(got), scriptTag) {
+		t.Errorf("large body without an early head was not passed through intact")
+	}
+}
+
+type iotestOneByte struct{ r io.Reader }
+
+func (o iotestOneByte) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return o.r.Read(p[:1])
+}
+
+func b64(v any) string {
+	data, _ := json.Marshal(v)
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func signToken(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	body := b64(map[string]string{"alg": "RS256", "kid": kid}) + "." + b64(claims)
+	digest := sha256.Sum256([]byte(body))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+// testServer returns a Server with one ready app that proxies to upstream.
+func testServer(t *testing.T, cfg *Config, upstream http.Handler) *Server {
+	t.Helper()
+	t.Setenv("VIA_HOME", t.TempDir())
+	m, err := newManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newApp(AppSpec{Name: "web"}, t.TempDir())
+	if upstream != nil {
+		backend := httptest.NewServer(upstream)
+		t.Cleanup(backend.Close)
+		app.target, _ = url.Parse(backend.URL)
+		app.status = "ready"
+	}
+	m.apps["web"] = app
+	return newServer(cfg, m)
+}
+
+func get(h http.Handler, host, path string, header map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", "http://"+host+path, nil)
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestTunnelRequiresAccess(t *testing.T) {
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	certs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kid": "k1", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
+	}))
+	defer certs.Close()
+
+	var seen http.Header
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Clone(); fmt.Fprint(w, "app") })
+
+	// Fail closed: a tunnel with no Access configuration serves nothing.
+	s := testServer(t, &Config{Domain: "example.com", Port: 1}, upstream)
+	if rec := get(s.handler(true), "web.example.com", "/", nil); rec.Code != 403 {
+		t.Fatalf("unconfigured tunnel served %d", rec.Code)
+	}
+	if rec := get(s.handler(true), "example.com", "/", nil); rec.Code != 403 {
+		t.Fatalf("unconfigured tunnel served the index: %d", rec.Code)
+	}
+
+	s = testServer(t, &Config{Domain: "example.com", Port: 1, Access: &AccessConfig{Team: "team", Aud: "aud1"}}, upstream)
+	s.access.certsURL = certs.URL
+	exp := time.Now().Add(time.Hour).Unix()
+	good := signToken(t, key, "k1", map[string]any{"aud": []string{"aud1"}, "iss": "https://team.cloudflareaccess.com", "exp": exp})
+	tokens := map[string]string{
+		"none":      "",
+		"garbage":   "a.b.c",
+		"wrong key": signToken(t, other, "k1", map[string]any{"aud": []string{"aud1"}, "iss": "https://team.cloudflareaccess.com", "exp": exp}),
+		"wrong aud": signToken(t, key, "k1", map[string]any{"aud": []string{"aud2"}, "iss": "https://team.cloudflareaccess.com", "exp": exp}),
+		"wrong iss": signToken(t, key, "k1", map[string]any{"aud": []string{"aud1"}, "iss": "https://evil.cloudflareaccess.com", "exp": exp}),
+		"expired":   signToken(t, key, "k1", map[string]any{"aud": []string{"aud1"}, "iss": "https://team.cloudflareaccess.com", "exp": time.Now().Add(-time.Minute).Unix()}),
+	}
+	for name, token := range tokens {
+		if rec := get(s.handler(true), "web.example.com", "/", map[string]string{"Cf-Access-Jwt-Assertion": token}); rec.Code != 403 {
+			t.Errorf("%s token: got %d, want 403", name, rec.Code)
+		}
+	}
+	rec := get(s.handler(true), "web.example.com", "/", map[string]string{"Cf-Access-Jwt-Assertion": good, "Cookie": "CF_Authorization=" + good + "; session=1"})
+	if rec.Code != 200 || rec.Body.String() != "app" {
+		t.Fatalf("valid token: %d %q", rec.Code, rec.Body)
+	}
+	if seen.Get("Cf-Access-Jwt-Assertion") != "" || seen.Get("Cookie") != "session=1" {
+		t.Errorf("Access credentials reached the app: %v", seen)
+	}
+	// Hosts outside the domain are not routed, and *.localhost is local-only.
+	for _, host := range []string{"web.localhost", "evil.com", "a.web.example.com"} {
+		if rec := get(s.handler(true), host, "/", map[string]string{"Cf-Access-Jwt-Assertion": good}); rec.Code != 404 {
+			t.Errorf("tunnel host %s: got %d, want 404", host, rec.Code)
+		}
+	}
+}
+
+func TestProxyRewrites(t *testing.T) {
+	var backendHost string
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backendHost = r.Host
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "http://"+r.Host+"/next?a=1", http.StatusFound)
+		case "/cookie":
+			w.Header().Add("Set-Cookie", "a=1; Domain=localhost; Path=/")
+			if r.Header.Get("Origin") != "http://"+r.Host {
+				t.Errorf("Origin not adapted: %q", r.Header.Get("Origin"))
+			}
+		case "/api":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"head":"<head>"}`)
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, "<html><head></head><body>ok</body></html>")
+		}
+	})
+	s := testServer(t, &Config{Domain: "localhost", Local: true, Port: 7180}, upstream)
+	h := s.handler(false)
+
+	rec := get(h, "web.localhost:7180", "/", map[string]string{"Accept": "text/html"})
+	if !strings.Contains(rec.Body.String(), "<head>"+scriptTag) {
+		t.Errorf("script not injected: %q", rec.Body)
+	}
+	if strings.Contains(backendHost, "web.localhost") {
+		t.Errorf("app saw public host %q", backendHost)
+	}
+	if rec := get(h, "web.localhost:7180", "/redirect", nil); rec.Header().Get("Location") != "http://web.localhost:7180/next?a=1" {
+		t.Errorf("Location = %q", rec.Header().Get("Location"))
+	}
+	if rec := get(h, "web.localhost:7180", "/cookie", map[string]string{"Origin": "http://web.localhost:7180"}); rec.Header().Get("Set-Cookie") != "a=1; Path=/" {
+		t.Errorf("Set-Cookie = %q", rec.Header().Get("Set-Cookie"))
+	}
+	if rec := get(h, "web.localhost:7180", "/api", nil); rec.Body.String() != `{"head":"<head>"}` {
+		t.Errorf("non-HTML body was altered: %q", rec.Body)
+	}
+	if rec := get(h, "missing.localhost:7180", "/", nil); rec.Code != 404 {
+		t.Errorf("unknown service: %d", rec.Code)
+	}
+	if rec := get(h, "localhost:7180", "/__via/state", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"name":"web"`) {
+		t.Errorf("state: %d %q", rec.Code, rec.Body)
+	}
+}
+
+// TestSupervisor runs a real command and checks it is found, restarted and stopped.
+func TestSupervisor(t *testing.T) {
+	if _, err := scanListeners(); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("VIA_HOME", t.TempDir())
+	cfg := &Config{Domain: "localhost", Local: true, Port: 7180}
+	m, err := newManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	go m.detectLoop(ctx)
+	app, err := m.Put(AppSpec{Name: "web", Argv: []string{"sh", "-c", "echo started; exec python3 -m http.server 0 --bind 127.0.0.1"}, Cwd: t.TempDir(), Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.StopAll()
+	waitFor := func(what string, ok func(AppInfo) bool) AppInfo {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if info := app.info(cfg); ok(info) {
+				return info
+			}
+		}
+		t.Fatalf("timed out waiting for %s: %+v", what, app.info(cfg))
+		return AppInfo{}
+	}
+	first := waitFor("ready", func(i AppInfo) bool { return i.Status == "ready" && i.Port != 0 })
+	entries, _ := app.logsAfter(0)
+	if !strings.Contains(fmt.Sprint(entries), "started") {
+		t.Errorf("stdout not captured: %v", entries)
+	}
+	// Kill it behind via's back: it must come back on its own.
+	p, _ := os.FindProcess(first.PID)
+	p.Kill()
+	second := waitFor("restart", func(i AppInfo) bool { return i.Status == "ready" && i.PID != first.PID })
+	if second.Restarts != 1 {
+		t.Errorf("restarts = %d", second.Restarts)
+	}
+	m.SetStopped(app, true)
+	if info := app.info(cfg); info.Status != "stopped" || info.PID != 0 {
+		t.Errorf("after stop: %+v", info)
+	}
+	if _, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", second.Port)); err == nil {
+		t.Errorf("port %d still answers after stop", second.Port)
+	}
+}

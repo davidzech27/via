@@ -1,0 +1,97 @@
+# via
+
+Run a command as a service and reach it at its own subdomain, through one Cloudflare Tunnel.
+
+```sh
+via grafana grafana-server      # https://grafana.example.com
+via docs bun dev                # https://docs.example.com
+```
+
+The first argument is the service name and becomes the subdomain. The bare domain shows an index of every service with its status and logs. Services keep running after you close the terminal and come back when the machine restarts.
+
+via is the successor to [tsproxy](https://github.com/davidzech27/tsproxy), rebuilt around subdomains: each app has its own origin, so cookies, storage, service workers and root-relative URLs need no special handling.
+
+## Install
+
+Requires macOS or Linux, Go 1.24+ to build, `ps`, and `lsof` (or `ss` on Linux). A real domain also needs [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) and a domain on Cloudflare's nameservers.
+
+```sh
+go build -o via .
+ln -s "$PWD/via" /usr/local/bin/via
+```
+
+## Set up
+
+Nothing about the domain is built in; each user connects their own.
+
+```sh
+via setup example.com
+```
+
+This opens Cloudflare's browser login, creates a tunnel named `via`, points `example.com` and `*.example.com` at it, and installs the daemon as a background service (launchd on macOS, a systemd user unit on Linux). Because of the wildcard record, adding a service later needs no Cloudflare change.
+
+### Protection
+
+Until protection is configured, via answers every request from the tunnel with 403. To configure it, create a Cloudflare Access application (Zero Trust dashboard → Access → Applications → Self-hosted) covering `example.com` and `*.example.com` with an Allow policy for your email, then:
+
+```sh
+via setup example.com --team <team> --aud <application audience tag>
+```
+
+Cloudflare then asks visitors to log in before any request reaches your machine, and via independently verifies the signed Access token on every tunnel request. Access credentials are stripped before requests are forwarded to your apps. `--public` turns this off and exposes everything; avoid it.
+
+### Without a domain
+
+```sh
+via setup --local
+```
+
+Services are served at `http://<name>.localhost:7180` only. This loopback port is also available alongside a real domain, and it is not behind Access: anything running on your machine can use it.
+
+## Use
+
+```sh
+via <name> <command…>     # register and start; prints the address once it answers
+via ls
+via logs <name> -f
+via url <name>
+via stop <name>           # stays stopped across restarts until `via start`
+via restart <name>
+via rm <name>
+```
+
+The command is recorded with the working directory and environment of the terminal that registered it. No shell is involved; use `via name sh -c '…'` for shell syntax. Registering an existing name replaces its command.
+
+via finds the port by inspecting the command's process tree, so nothing needs configuring: the command may pick any port, and a new port after a restart is followed automatically. When a command listens on several ports, one serving HTML is preferred; `--port N` chooses explicitly. A command that exits is restarted, waiting 1 second and doubling up to 30.
+
+Logs combine stdout, stderr, and the browser: via injects a small script into HTML pages that forwards `console` output, uncaught errors and unhandled rejections. The last 1,000 entries per service are kept in memory and in `~/.via/logs`.
+
+## For agents
+
+Every command is non-interactive, and `--json` gives structured output.
+
+```sh
+via web --json bun dev        # waits until the app answers, then prints {"status","url","localUrl","port",…}
+via logs web --json -n 100    # one JSON object per line; source is stdout, stderr, browser or system
+via ls --json
+```
+
+- Exit status of `via <name> <command…>`: 0 the service answers, 1 the command crashed (its last output is printed to stderr), 2 it runs but has not opened a port within `--timeout` seconds.
+- An agent on the same machine should fetch `localUrl`, which needs no login.
+- Browser console errors appear in `via logs`, so an agent can load a page and read what broke without a browser of its own attached to a debugger.
+
+## Limits
+
+- One machine per domain: the wildcard record sends every subdomain to one tunnel.
+- The paths under `/__via/` on each subdomain belong to via.
+- The log script is loaded from the page's own origin. A Content-Security-Policy that forbids same-origin scripts blocks it; the app itself is unaffected.
+- A process that moves itself out of the command's process group can outlive `via stop`.
+- Commands get no terminal: stdin is closed and output is piped.
+- The environment recorded with each service is stored in `~/.via/apps.json`, readable only by you. It may contain secrets from your shell.
+
+## Development
+
+```sh
+go vet ./... && go test ./...
+VIA_HOME=/tmp/via-dev ./via setup --local --no-service && VIA_HOME=/tmp/via-dev ./via daemon
+```

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>via</title>
+<style>
+  :root{color-scheme:light dark;--fg:#1f2320;--dim:#6d7468;--line:#d3d5ca;--bg:#f4f3ee;--hover:#e8ecdd;--ok:#4f7a2c;--warn:#a86a12;--bad:#b23b2e;font-family:system-ui,sans-serif;color:var(--fg);background:var(--bg)}
+  @media (prefers-color-scheme:dark){:root{--fg:#e6e8e1;--dim:#8f968a;--line:#33382f;--bg:#161815;--hover:#20241d;--ok:#9cc76f;--warn:#e0a94f;--bad:#ef8377}}
+  *{box-sizing:border-box}body{margin:0}
+  main{max-width:820px;margin:0 auto;padding:clamp(24px,6vw,64px) 20px}
+  header{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dim);display:flex;justify-content:space-between}
+  h1{font-size:clamp(40px,9vw,68px);font-weight:500;letter-spacing:-.05em;margin:56px 0 20px}
+  .count{font:12px ui-monospace,Menlo,monospace;color:var(--dim);padding-bottom:14px;border-bottom:1px solid var(--line)}
+  .app{border-bottom:1px solid var(--line)}
+  .row{display:flex;align-items:center;gap:14px;padding:20px 4px}
+  .row:hover{background:var(--hover)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--dim);flex:none}
+  .ready .dot{background:var(--ok)}.starting .dot{background:var(--warn)}.crashed .dot{background:var(--bad)}
+  a.name{flex:1;font-size:21px;font-weight:500;letter-spacing:-.02em;color:inherit;text-decoration:none;overflow-wrap:anywhere}
+  .meta{font:12px ui-monospace,Menlo,monospace;color:var(--dim);text-align:right}
+  button{font:12px ui-monospace,Menlo,monospace;color:var(--dim);background:none;border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
+  button:hover{color:var(--fg)}
+  pre{margin:0 0 20px;padding:12px;max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:8px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+  .error{color:var(--bad)}.warn{color:var(--warn)}.system{color:var(--dim)}.src{color:var(--dim)}
+  .empty{padding:28px 0;color:var(--dim);font-size:14px;line-height:1.8}code{font:13px ui-monospace,Menlo,monospace;color:var(--fg)}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>via /</strong><span id="domain"></span></header>
+  <h1>Your services.</h1>
+  <div class="count" id="count">…</div>
+  <div id="apps"></div>
+  <div class="empty" id="empty" hidden>Nothing is registered yet.<br><code>via myapp bun dev</code></div>
+</main>
+<script>
+const open = new Map(); // name -> {after, pre}
+const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
+function link(name) {
+  // Works on the public domain and on the local *.localhost port alike.
+  return `${location.protocol}//${name}.${location.host}/`;
+}
+async function refresh() {
+  let state;
+  try { state = await (await fetch('/__via/state')).json(); } catch { return; }
+  document.getElementById('domain').textContent = state.domain;
+  document.getElementById('count').textContent = `${state.apps.length} service${state.apps.length === 1 ? '' : 's'}`;
+  document.getElementById('empty').hidden = state.apps.length > 0;
+  const list = document.getElementById('apps');
+  const seen = new Set();
+  for (const app of state.apps) {
+    seen.add(app.name);
+    let node = list.querySelector(`[data-name="${app.name}"]`);
+    if (!node) {
+      const toggle = el('button', { textContent: 'logs' });
+      toggle.onclick = () => toggleLogs(app.name, node);
+      node = el('div', {}, el('div', { className: 'row' }, el('span', { className: 'dot' }), el('a', { className: 'name', textContent: app.name, href: link(app.name) }), el('span', { className: 'meta' }), toggle));
+      node.dataset.name = app.name;
+      list.append(node);
+    }
+    node.className = 'app ' + app.status;
+    node.querySelector('.meta').textContent = app.status + (app.port ? ` :${app.port}` : '');
+    node.querySelector('.row').title = app.command.join(' ');
+  }
+  for (const node of [...list.children]) if (!seen.has(node.dataset.name)) { open.delete(node.dataset.name); node.remove(); }
+  for (const [name, view] of open) loadLogs(name, view);
+}
+function toggleLogs(name, node) {
+  const view = open.get(name);
+  if (view) { view.pre.remove(); open.delete(name); return; }
+  const pre = el('pre');
+  node.append(pre);
+  open.set(name, { after: 0, pre });
+  loadLogs(name, open.get(name));
+}
+async function loadLogs(name, view) {
+  if (view.busy) return;
+  view.busy = true;
+  try {
+    const { entries } = await (await fetch(`/__via/logs?app=${encodeURIComponent(name)}&after=${view.after}`)).json();
+    const stick = view.pre.scrollTop + view.pre.clientHeight >= view.pre.scrollHeight - 8;
+    for (const entry of entries) {
+      view.after = entry.id;
+      const time = new Date(entry.time).toLocaleTimeString();
+      view.pre.append(el('div', { className: `${entry.source} ${entry.level || ''}` }, el('span', { className: 'src', textContent: `${time} ${entry.source}${entry.level ? '.' + entry.level : ''}  ` }), entry.text));
+    }
+    if (stick) view.pre.scrollTop = view.pre.scrollHeight;
+  } catch {} finally { view.busy = false; }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
