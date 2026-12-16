@@ -127,8 +127,7 @@ func runSetup(args []string) error {
 			}
 		}
 		cfg.TunnelID = id
-		yml := fmt.Sprintf("tunnel: %s\ncredentials-file: %s\ningress:\n  - hostname: %q\n    service: unix:%s\n  - hostname: %q\n    service: unix:%s\n  - service: http_status:404\n",
-			id, credentials, domain, tunnelSocket(), "*."+domain, tunnelSocket())
+		yml := tunnelConfig(id, credentials, domain, tunnelSocket())
 		if err := os.MkdirAll(homeDir(), 0o700); err != nil {
 			return err
 		}
@@ -173,6 +172,13 @@ Then run:
 		fmt.Println("Protected by Cloudflare Access; via verifies the Access token on every request.")
 	}
 	return nil
+}
+
+// tunnelConfig is the cloudflared configuration: the bare domain and every
+// subdomain go to via's tunnel socket, and nothing else is served.
+func tunnelConfig(id, credentials, domain, socket string) string {
+	return fmt.Sprintf("tunnel: %s\ncredentials-file: %s\ningress:\n  - hostname: %q\n    service: unix:%s\n  - hostname: %q\n    service: unix:%s\n  - service: http_status:404\n",
+		id, credentials, domain, socket, "*."+domain, socket)
 }
 
 func installService() error {

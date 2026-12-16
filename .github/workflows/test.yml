@@ -1,0 +1,28 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install cloudflared
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install cloudflared
+          else
+            curl -fsSL -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+            chmod +x cloudflared && sudo mv cloudflared /usr/local/bin/
+          fi
+      - run: go vet ./...
+      - run: go test -v ./...
+      - run: go build -o via .
