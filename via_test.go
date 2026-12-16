@@ -263,6 +263,10 @@ func TestSupervisor(t *testing.T) {
 		listeners, listenErr := scanListeners()
 		info := app.info(cfg)
 		t.Logf("scan took %s; errors %v %v; owned %v; listeners %v", time.Since(began), treeErr, listenErr, ownedPIDs(tree, info.PID), listeners)
+		for _, args := range [][]string{{"-nP", "-iTCP", "-sTCP:LISTEN", "-Fpnt"}, {"-nP", "-iTCP"}, {"-nP", "-a", "-p", fmt.Sprint(info.PID)}} {
+			out, err := exec.Command("lsof", args...).CombinedOutput()
+			t.Logf("lsof %v: err=%v\n%s", args, err, out)
+		}
 		ps, _ := exec.Command("ps", "-axo", "pid,ppid,pgid,stat,command").Output()
 		for _, line := range strings.Split(string(ps), "\n") {
 			if strings.Contains(line, "http.server") || strings.Contains(line, "ython") {
