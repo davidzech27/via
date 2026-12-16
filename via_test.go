@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -253,7 +254,22 @@ func TestSupervisor(t *testing.T) {
 				return info
 			}
 		}
-		t.Fatalf("timed out waiting for %s: %+v", what, app.info(cfg))
+		entries, _ := app.logsAfter(0)
+		for _, entry := range entries {
+			t.Logf("log: %s %s", entry.Source, entry.Text)
+		}
+		began := time.Now()
+		tree, treeErr := scanProcs()
+		listeners, listenErr := scanListeners()
+		info := app.info(cfg)
+		t.Logf("scan took %s; errors %v %v; owned %v; listeners %v", time.Since(began), treeErr, listenErr, ownedPIDs(tree, info.PID), listeners)
+		ps, _ := exec.Command("ps", "-axo", "pid,ppid,pgid,stat,command").Output()
+		for _, line := range strings.Split(string(ps), "\n") {
+			if strings.Contains(line, "http.server") || strings.Contains(line, "ython") {
+				t.Logf("ps: %s", line)
+			}
+		}
+		t.Fatalf("timed out waiting for %s: %+v", what, info)
 		return AppInfo{}
 	}
 	first := waitFor("ready", func(i AppInfo) bool { return i.Status == "ready" && i.Port != 0 })
