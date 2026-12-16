@@ -193,6 +193,9 @@ func controlAPI(m *Manager, cfg *Config) http.Handler {
 		query := r.URL.Query()
 		after, _ := strconv.ParseInt(query.Get("after"), 10, 64)
 		follow := query.Get("follow") != ""
+		// wait=N holds an empty answer open for up to N seconds until an entry arrives.
+		wait, _ := strconv.ParseFloat(query.Get("wait"), 64)
+		deadline := time.After(time.Duration(wait * float64(time.Second)))
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		encoder := json.NewEncoder(w)
 		first := true
@@ -206,7 +209,7 @@ func controlAPI(m *Manager, cfg *Config) http.Handler {
 				encoder.Encode(entry)
 				after = entry.ID
 			}
-			if !follow {
+			if !follow && (len(entries) > 0 || wait <= 0) {
 				return
 			}
 			if flusher, ok := w.(http.Flusher); ok {
@@ -214,6 +217,8 @@ func controlAPI(m *Manager, cfg *Config) http.Handler {
 			}
 			select {
 			case <-changed:
+			case <-deadline:
+				return
 			case <-r.Context().Done():
 				return
 			}

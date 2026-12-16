@@ -32,6 +32,7 @@ const help = `via — run commands as services, each at its own subdomain
   via setup <domain>        Connect a Cloudflare domain and install the daemon
   via setup --local         No tunnel: services at http://<name>.localhost:7180
   via daemon                Run the daemon in the foreground
+  via mcp                   Serve these operations to an agent as MCP tools (stdio)
 
 Options for ` + "`via <name> <command…>`" + `
   --port N       Route to this port when the command listens on several
@@ -233,6 +234,8 @@ func run(args []string) error {
 		return nil
 	case "logs":
 		return runLogs(rest)
+	case "mcp":
+		return runMCP(os.Stdin, os.Stdout)
 	}
 	if strings.HasPrefix(command, "-") {
 		return fmt.Errorf("unknown option %s. Run `via help`", command)
@@ -347,16 +350,9 @@ func runRegister(name string, args []string) error {
 	}
 	spec.Cwd = cwd
 
-	var info AppInfo
-	if err := call("POST", "/apps", spec, &info); err != nil {
+	info, err := register(spec, wait, timeout)
+	if err != nil {
 		return err
-	}
-	deadline := time.Now().Add(time.Duration(timeout * float64(time.Second)))
-	for wait && info.Status == "starting" && info.Restarts == 0 && time.Now().Before(deadline) {
-		time.Sleep(200 * time.Millisecond)
-		if err := call("GET", "/apps/"+name, nil, &info); err != nil {
-			return err
-		}
 	}
 	if asJSON {
 		printJSON(info)
@@ -370,21 +366,52 @@ func runRegister(name string, args []string) error {
 		return nil
 	}
 	if info.Restarts > 0 || info.Status == "crashed" {
-		var recent bytes.Buffer
-		if req, err := http.NewRequest("GET", "http://via/apps/"+name+"/logs?tail=15", nil); err == nil {
-			if resp, err := daemonClient.Do(req); err == nil {
-				scanner := bufio.NewScanner(resp.Body)
-				for scanner.Scan() {
-					var entry LogEntry
-					if json.Unmarshal(scanner.Bytes(), &entry) == nil {
-						fmt.Fprintln(&recent, formatEntry(entry))
-					}
-				}
-				resp.Body.Close()
-			}
+		entries, _ := fetchLogs(name, "tail=15")
+		for _, entry := range entries {
+			fmt.Fprintln(os.Stderr, formatEntry(entry))
 		}
-		fmt.Fprint(os.Stderr, recent.String())
 		return &exitError{1, "the command exited; via keeps retrying it. Fix it and register again, or `via rm " + name + "`"}
 	}
 	return &exitError{2, fmt.Sprintf("%s is running but has not answered on a port yet. Check `via logs %s`", name, name)}
+}
+
+// register hands a command to the daemon and, if asked, waits until it
+// answers on a port, crashes, or the timeout passes.
+func register(spec AppSpec, wait bool, timeout float64) (AppInfo, error) {
+	var info AppInfo
+	if err := call("POST", "/apps", spec, &info); err != nil {
+		return info, err
+	}
+	deadline := time.Now().Add(time.Duration(timeout * float64(time.Second)))
+	for wait && info.Status == "starting" && info.Restarts == 0 && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		if err := call("GET", "/apps/"+spec.Name, nil, &info); err != nil {
+			return info, err
+		}
+	}
+	return info, nil
+}
+
+func fetchLogs(name, query string) ([]LogEntry, error) {
+	req, _ := http.NewRequest("GET", "http://via/apps/"+name+"/logs?"+query, nil)
+	resp, err := daemonClient.Do(req)
+	if err != nil {
+		return nil, errors.New("the via daemon is not running. Run `via setup`, or `via daemon` in another terminal")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		var failure struct{ Error string }
+		json.NewDecoder(resp.Body).Decode(&failure)
+		return nil, errors.New(failure.Error)
+	}
+	entries := []LogEntry{}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	for scanner.Scan() {
+		var entry LogEntry
+		if json.Unmarshal(scanner.Bytes(), &entry) == nil {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }

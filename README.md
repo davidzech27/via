@@ -68,6 +68,25 @@ Logs combine stdout, stderr, and the browser: via injects a small script into HT
 
 ## For agents
 
+### MCP
+
+`via mcp` serves the same operations as tools over stdio. In Claude Code:
+
+```sh
+claude mcp add via -- via mcp
+```
+
+| Tool | What it does |
+| --- | --- |
+| `via_run` | Register a command and wait until it answers; returns its status, port and addresses. If it crashed, the last log entries are included. |
+| `via_list` | Every service with status, port and addresses. |
+| `via_logs` | Process output and browser console entries. `after_id` reads only what is new, `sources` filters, and `wait_seconds` blocks until a matching entry arrives. |
+| `via_start` / `via_stop` / `via_remove` | Start or restart, stop, or forget a service. |
+
+Every tool declares an output schema and returns structured content. Commands started through `via_run` get the MCP server's environment, and its working directory unless `cwd` is given.
+
+### Command line
+
 Every command is non-interactive, and `--json` gives structured output.
 
 ```sh
@@ -77,8 +96,11 @@ via ls --json
 ```
 
 - Exit status of `via <name> <command…>`: 0 the service answers, 1 the command crashed (its last output is printed to stderr), 2 it runs but has not opened a port within `--timeout` seconds.
+
+### Either way
+
 - An agent on the same machine should fetch `localUrl`, which needs no login.
-- Browser console errors appear in `via logs`, so an agent can load a page and read what broke without a browser of its own attached to a debugger.
+- Browser console errors appear in the logs, so an agent can load a page and read what broke without attaching a debugger to a browser.
 
 ## Limits
 
