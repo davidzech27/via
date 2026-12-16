@@ -17,9 +17,20 @@ import (
 	"os/exec"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// TestMain lets the test binary stand in for a web app: with VIA_TEST_SERVER
+// set it serves HTTP on a random port until it is killed.
+func TestMain(m *testing.M) {
+	if os.Getenv("VIA_TEST_SERVER") != "" {
+		http.ListenAndServe("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "fixture") }))
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func TestValidName(t *testing.T) {
 	for name, want := range map[string]bool{"web": true, "my-app2": true, "ls": false, "setup": false, "Web": false, "a.b": false, "-a": false, "": false} {
@@ -242,7 +253,9 @@ func TestSupervisor(t *testing.T) {
 	}
 	ctx := t.Context()
 	go m.detectLoop(ctx)
-	app, err := m.Put(AppSpec{Name: "web", Argv: []string{"sh", "-c", "echo started; exec python3 -m http.server 0 --bind 127.0.0.1"}, Cwd: t.TempDir(), Env: os.Environ()})
+	// The service is this test binary in server mode, started through a shell so
+	// the listener belongs to a descendant rather than the process via launched.
+	app, err := m.Put(AppSpec{Name: "web", Argv: []string{"sh", "-c", "echo started; \"$0\" & wait", os.Args[0]}, Cwd: t.TempDir(), Env: append(os.Environ(), "VIA_TEST_SERVER=1")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,9 +294,8 @@ func TestSupervisor(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(entries), "started") {
 		t.Errorf("stdout not captured: %v", entries)
 	}
-	// Kill it behind via's back: it must come back on its own.
-	p, _ := os.FindProcess(first.PID)
-	p.Kill()
+	// Kill the whole group behind via's back: it must come back on its own.
+	syscall.Kill(-first.PID, syscall.SIGKILL)
 	second := waitFor("restart", func(i AppInfo) bool { return i.Status == "ready" && i.PID != first.PID })
 	if second.Restarts != 1 {
 		t.Errorf("restarts = %d", second.Restarts)
