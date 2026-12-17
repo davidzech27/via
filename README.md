@@ -7,7 +7,7 @@ via grafana grafana-server      # https://grafana.example.com
 via docs bun dev                # https://docs.example.com
 ```
 
-The first argument is the service name and becomes the subdomain. The bare domain shows an index of every service with its status and logs. Services keep running after you close the terminal and come back when the machine restarts.
+The first argument is the service name and becomes the subdomain. The bare domain shows an index of every service with its status and logs. Each service can be stopped and started from that page. Services keep running after you close the terminal and come back when the machine restarts.
 
 via is the successor to [tsproxy](https://github.com/davidzech27/tsproxy), rebuilt around subdomains: each app has its own origin, so cookies, storage, service workers and root-relative URLs need no special handling.
 

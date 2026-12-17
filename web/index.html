@@ -20,7 +20,7 @@
   a.name{flex:1;font-size:21px;font-weight:500;letter-spacing:-.02em;color:inherit;text-decoration:none;overflow-wrap:anywhere}
   .meta{font:12px ui-monospace,Menlo,monospace;color:var(--dim);text-align:right}
   button{font:12px ui-monospace,Menlo,monospace;color:var(--dim);background:none;border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
-  button:hover{color:var(--fg)}
+  button:hover{color:var(--fg)}button:disabled{opacity:.5;cursor:default}.power{min-width:58px}
   pre{margin:0 0 20px;padding:12px;max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:8px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
   .error{color:var(--bad)}.warn{color:var(--warn)}.system{color:var(--dim)}.src{color:var(--dim)}
   .empty{padding:28px 0;color:var(--dim);font-size:14px;line-height:1.8}code{font:13px ui-monospace,Menlo,monospace;color:var(--fg)}
@@ -55,16 +55,31 @@ async function refresh() {
     if (!node) {
       const toggle = el('button', { textContent: 'logs' });
       toggle.onclick = () => toggleLogs(app.name, node);
-      node = el('div', {}, el('div', { className: 'row' }, el('span', { className: 'dot' }), el('a', { className: 'name', textContent: app.name, href: link(app.name) }), el('span', { className: 'meta' }), toggle));
+      const power = el('button', { className: 'power' });
+      power.onclick = () => setRunning(app.name, power);
+      node = el('div', {}, el('div', { className: 'row' }, el('span', { className: 'dot' }), el('a', { className: 'name', textContent: app.name, href: link(app.name) }), el('span', { className: 'meta' }), power, toggle));
       node.dataset.name = app.name;
       list.append(node);
     }
     node.className = 'app ' + app.status;
     node.querySelector('.meta').textContent = app.status + (app.port ? ` :${app.port}` : '');
     node.querySelector('.row').title = app.command.join(' ');
+    const power = node.querySelector('.power');
+    if (!power.disabled) power.textContent = app.status === 'stopped' ? 'start' : 'stop';
   }
   for (const node of [...list.children]) if (!seen.has(node.dataset.name)) { open.delete(node.dataset.name); node.remove(); }
   for (const [name, view] of open) loadLogs(name, view);
+}
+async function setRunning(name, button) {
+  const action = button.textContent;
+  button.disabled = true;
+  button.textContent = action === 'stop' ? 'stopping…' : 'starting…';
+  try {
+    const response = await fetch(`/__via/apps/${encodeURIComponent(name)}/${action}`, { method: 'POST' });
+    if (!response.ok) alert((await response.text()).trim() || `Could not ${action} ${name}`);
+  } catch { alert(`Could not ${action} ${name}: no connection`); }
+  button.disabled = false;
+  refresh();
 }
 function toggleLogs(name, node) {
   const view = open.get(name);

@@ -145,8 +145,39 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 		entries, _ := app.logsAfter(after)
 		writeJSONResponse(w, 200, map[string]any{"entries": entries})
 	default:
+		if name, action, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, reservedPrefix+"apps/"), "/"); ok && strings.HasPrefix(r.URL.Path, reservedPrefix+"apps/") {
+			s.control(w, r, name, action)
+			return
+		}
 		http.NotFound(w, r)
 	}
+}
+
+// control lets the index page stop and start a service. Every service runs on
+// a sibling subdomain whose scripts could send this request with the visitor's
+// login attached, so it is accepted only when the browser says it came from
+// the index page itself.
+func (s *Server) control(w http.ResponseWriter, r *http.Request, name, action string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || origin.Host == "" || origin.Host != r.Host || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin") {
+		http.Error(w, "via: this action is only accepted from the index page", http.StatusForbidden)
+		return
+	}
+	app := s.m.Get(name)
+	if app == nil || (action != "stop" && action != "start") {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.m.SetStopped(app, action == "stop"); err != nil {
+		http.Error(w, "via: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	app.log("system", "", action+" requested from the index page")
+	writeJSONResponse(w, 200, app.info(s.cfg))
 }
 
 func writeJSONResponse(w http.ResponseWriter, status int, value any) {

@@ -304,3 +304,63 @@ func TestSupervisor(t *testing.T) {
 		t.Errorf("port %d still answers after stop", second.Port)
 	}
 }
+
+func TestIndexStopAndStart(t *testing.T) {
+	s := testServer(t, &Config{Domain: "example.com", Port: 7180, Public: true}, nil)
+	app := s.m.Get("web")
+	app.spec.Argv, app.spec.Env = []string{"sleep", "60"}, os.Environ()
+	t.Cleanup(s.m.StopAll)
+	h := s.handler(true)
+	post := func(path, origin, fetchSite string) int {
+		req := httptest.NewRequest("POST", "https://example.com"+path, nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// Anything but the index page itself is refused, above all a sibling service.
+	refused := [][2]string{{"", ""}, {"https://web.example.com", "same-site"}, {"https://evil.com", "cross-site"}, {"https://example.com", "same-site"}, {"null", ""}}
+	for _, c := range refused {
+		if code := post("/__via/apps/web/start", c[0], c[1]); code != 403 {
+			t.Errorf("origin %q (%s): got %d, want 403", c[0], c[1], code)
+		}
+	}
+	if info := app.info(s.cfg); info.Status != "stopped" || info.PID != 0 {
+		t.Fatalf("a refused request changed the service: %+v", info)
+	}
+	if rec := get(h, "example.com", "/__via/apps/web/start", map[string]string{"Origin": "https://example.com"}); rec.Code != 405 {
+		t.Errorf("GET: %d", rec.Code)
+	}
+	if code := post("/__via/apps/web/start", "https://example.com", "same-origin"); code != 200 {
+		t.Fatalf("start from the index page: %d", code)
+	}
+	for deadline := time.Now().Add(5 * time.Second); app.info(s.cfg).PID == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	if info := app.info(s.cfg); info.PID == 0 || info.Status == "stopped" {
+		t.Fatalf("after start: %+v", info)
+	}
+	if code := post("/__via/apps/web/stop", "https://example.com", ""); code != 200 {
+		t.Fatalf("stop from the index page: %d", code)
+	}
+	if info := app.info(s.cfg); info.Status != "stopped" || info.PID != 0 {
+		t.Fatalf("after stop: %+v", info)
+	}
+	for path, want := range map[string]int{"/__via/apps/web/rm": 404, "/__via/apps/ghost/stop": 404, "/__via/apps/web/restart": 404} {
+		if code := post(path, "https://example.com", ""); code != want {
+			t.Errorf("%s: got %d, want %d", path, code, want)
+		}
+	}
+	// The same paths on a service's own subdomain are not control endpoints.
+	req := httptest.NewRequest("POST", "https://web.example.com/__via/apps/web/stop", nil)
+	req.Header.Set("Origin", "https://web.example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Errorf("control path on a service subdomain: %d", rec.Code)
+	}
+}
