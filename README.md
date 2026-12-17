@@ -11,14 +11,38 @@ The first argument is the service name and becomes the subdomain. The bare domai
 
 via is the successor to [tsproxy](https://github.com/davidzech27/tsproxy), rebuilt around subdomains: each app has its own origin, so cookies, storage, service workers and root-relative URLs need no special handling.
 
+## Quick start
+
+On macOS, with a domain already on Cloudflare:
+
+```sh
+brew install go cloudflared
+git clone git@github.com:davidzech27/via.git && cd via
+go build -o via .
+ln -sf "$(pwd)/via" /opt/homebrew/bin/via    # any folder on your PATH
+
+via setup example.com          # once: tunnel, DNS, background service
+via protect you@example.com    # once: Cloudflare login in front of everything
+
+cd ~/some/project
+via myapp bun dev              # https://myapp.example.com
+via ls                         # what is running
+via logs myapp -f              # its output, plus browser console messages
+via rm myapp                   # stop it and forget it
+```
+
+`https://example.com` lists every service. `bash test/live.sh` checks the whole installation with a temporary service and removes it afterwards.
+
 ## Install
 
 Requires macOS or Linux, Go 1.24+ to build, `ps`, and `lsof` (or `ss` on Linux). A real domain also needs [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) and a domain on Cloudflare's nameservers.
 
 ```sh
 go build -o via .
-ln -s "$PWD/via" /usr/local/bin/via
+ln -sf "$(pwd)/via" /usr/local/bin/via       # any folder on your PATH
 ```
+
+Keep the folder where it is: the background service runs the binary from there. To update, run `git pull && go build -o via .` and then `via setup <domain>` again, which restarts the service on the new binary and keeps the existing tunnel and protection.
 
 ## Set up
 
@@ -123,6 +147,18 @@ bash test/live.sh --browser   # also waits for you to load the test service thro
 ```
 
 The script registers one temporary service, checks the local address, log capture, that via refuses requests without a valid login, and that the public addresses send visitors to the Cloudflare login. It then removes the service. Nothing else is changed.
+
+## Removing via
+
+`via rm <name>` removes one service. There is no command that removes the installation; do it by hand, in this order:
+
+1. `via rm` each service.
+2. Stop the background service. macOS: `launchctl bootout gui/$(id -u)/com.via.daemon`, then delete `~/Library/LaunchAgents/com.via.daemon.plist`. Linux: `systemctl --user disable --now via`, then delete `~/.config/systemd/user/via.service`.
+3. `cloudflared tunnel delete via` (run `cloudflared tunnel cleanup via` first if it reports active connections).
+4. In the Cloudflare dashboard, delete the domain's two CNAME records that point at `cfargotunnel.com`: the bare domain and `*`.
+5. In the Zero Trust dashboard, delete the Access application named `via`.
+6. Delete the API token you created for `via protect`.
+7. Delete `~/.via`, the tunnel's credentials file in `~/.cloudflared`, and the link on your PATH.
 
 ## Development
 
