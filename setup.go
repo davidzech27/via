@@ -157,17 +157,8 @@ func runSetup(args []string) error {
 	case cfg.Public:
 		fmt.Println("WARNING: --public is set. Anyone on the internet can reach every service.")
 	case cfg.Access == nil:
-		fmt.Printf(`
-Protection is not configured yet, so via refuses all tunnel traffic.
-In the Cloudflare Zero Trust dashboard:
-  1. Access > Applications > Add an application > Self-hosted.
-  2. Add two public hostnames: %s and *.%s
-  3. Add an Allow policy for your email address.
-  4. Copy the Application Audience (AUD) tag, and note your team name
-     (the <team> in <team>.cloudflareaccess.com).
-Then run:
-  via setup %s --team <team> --aud <tag>
-`, domain, domain, domain)
+		fmt.Println("\nProtection is not configured yet, so via refuses all tunnel traffic. Next, run:")
+		fmt.Println("  via protect <your email address>")
 	default:
 		fmt.Println("Protected by Cloudflare Access; via verifies the Access token on every request.")
 	}

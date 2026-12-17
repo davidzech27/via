@@ -90,7 +90,7 @@ func (s *Server) handler(tunnel bool) http.Handler {
 		}
 		if tunnel && !s.cfg.Public {
 			if s.access == nil {
-				http.Error(w, "via: this domain has no protection configured, so nothing is served.\nRun `via setup <domain> --team <team> --aud <tag>` after creating a Cloudflare Access application, or `--public` to serve without one.", http.StatusForbidden)
+				http.Error(w, "via: this domain has no protection configured, so nothing is served.\nRun `via protect <your email address>` on the machine running via.", http.StatusForbidden)
 				return
 			}
 			if err := s.access.verify(accessToken(r)); err != nil {

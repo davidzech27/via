@@ -32,13 +32,17 @@ This opens Cloudflare's browser login, creates a tunnel named `via`, points `exa
 
 ### Protection
 
-Until protection is configured, via answers every request from the tunnel with 403. To configure it, create a Cloudflare Access application (Zero Trust dashboard → Access → Applications → Self-hosted) covering `example.com` and `*.example.com` with an Allow policy for your email, then:
+Until protection is configured, via answers every request from the tunnel with 403. To configure it:
 
 ```sh
-via setup example.com --team <team> --aud <application audience tag>
+via protect you@example.com
 ```
 
-Cloudflare then asks visitors to log in before any request reaches your machine, and via independently verifies the signed Access token on every tunnel request. Access credentials are stripped before requests are forwarded to your apps. `--public` turns this off and exposes everything; avoid it.
+This asks for a Cloudflare API token (it lists the three permissions the token needs, uses it once, and does not save it), then creates a Cloudflare Access application covering `example.com` and `*.example.com` that admits only that email address. It needs Zero Trust enabled on the Cloudflare account, which is free. Set `CLOUDFLARE_API_TOKEN` to skip the prompt.
+
+Cloudflare then asks visitors to log in with a one-time code sent by email before any request reaches your machine, and via independently verifies the signed Access token on every tunnel request. Access credentials are stripped before requests are forwarded to your apps.
+
+To use an Access application you made yourself, pass its details instead: `via setup example.com --team <team> --aud <application audience tag>`. `--public` turns protection off and exposes everything; avoid it.
 
 ### Without a domain
 

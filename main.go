@@ -30,6 +30,8 @@ const help = `via — run commands as services, each at its own subdomain
   via rm <name>             Stop a service and forget it
 
   via setup <domain>        Connect a Cloudflare domain and install the daemon
+  via protect <email>       Put a Cloudflare login in front of the domain,
+                            letting in only that email address
   via setup --local         No tunnel: services at http://<name>.localhost:7180
   via daemon                Run the daemon in the foreground
   via mcp                   Serve these operations to an agent as MCP tools (stdio)
@@ -155,6 +157,8 @@ func run(args []string) error {
 		return runDaemon()
 	case "setup":
 		return runSetup(rest)
+	case "protect":
+		return runProtect(rest)
 	case "ls", "list", "status":
 		rest, asJSON := takeFlag(rest, "--json")
 		if len(rest) > 0 {
