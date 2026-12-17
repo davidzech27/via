@@ -236,6 +236,9 @@ func installService() error {
 			}
 			time.Sleep(time.Second)
 		}
+		if err := waitForDaemon(); err != nil {
+			return fmt.Errorf("the service was installed but the daemon did not come up.\nLast lines of %s:\n%s", logPath, tailFile(logPath, 15))
+		}
 		fmt.Println("Installed the daemon as a login service (launchd). Log:", logPath)
 		return nil
 	case "linux":
@@ -259,11 +262,38 @@ func installService() error {
 				return fmt.Errorf("systemctl %s: %s", args[0], strings.TrimSpace(string(out)))
 			}
 		}
+		if err := waitForDaemon(); err != nil {
+			return errors.New("the service was installed but the daemon did not come up. See: journalctl --user -u via -n 30")
+		}
 		fmt.Println("Installed the daemon as a user service (systemd). Logs: journalctl --user -u via")
 		fmt.Println("To start it at boot before you log in: sudo loginctl enable-linger $USER")
 		return nil
 	}
 	return fmt.Errorf("no service installer for %s", runtime.GOOS)
+}
+
+// waitForDaemon returns once the freshly started daemon answers, so that the
+// next command does not race it.
+func waitForDaemon() error {
+	var err error
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if err = call("GET", "/apps", nil, nil); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func tailFile(path string, lines int) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "(could not read it: " + err.Error() + ")"
+	}
+	all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n")
 }
 
 func xmlEscape(s string) string {

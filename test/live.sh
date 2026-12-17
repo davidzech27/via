@@ -48,7 +48,12 @@ step "Installation"
 command -v "$VIA" >/dev/null || { fail "via is not on your PATH"; exit 1; }
 command -v python3 >/dev/null || { fail "python3 is needed for the test service"; exit 1; }
 pass "via $("$VIA" version)"
-STATE=$("$VIA" ls --json 2>&1) || { fail "the daemon is not running" "$STATE"; exit 1; }
+STATE=$("$VIA" ls --json 2>&1) || {
+  fail "the daemon is not running" "$STATE"
+  printf '        Last lines of %s:\n' "$HOME_DIR/daemon.log"
+  tail -n 15 "$HOME_DIR/daemon.log" 2>/dev/null | sed 's/^/          /'
+  exit 1
+}
 pass "the daemon answers"
 DOMAIN=$(printf '%s' "$STATE" | json "d['domain']")
 LOCAL=$(printf '%s' "$STATE" | json "d['local']")
