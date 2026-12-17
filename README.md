@@ -115,6 +115,15 @@ via ls --json
 - Commands get no terminal: stdin is closed and output is piped.
 - The environment recorded with each service is stored in `~/.via/apps.json`, readable only by you. It may contain secrets from your shell.
 
+## Checking an installation
+
+```sh
+bash test/live.sh             # automatic checks
+bash test/live.sh --browser   # also waits for you to load the test service through the Cloudflare login
+```
+
+The script registers one temporary service, checks the local address, log capture, that via refuses requests without a valid login, and that the public addresses send visitors to the Cloudflare login. It then removes the service. Nothing else is changed.
+
 ## Development
 
 ```sh

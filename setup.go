@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 func cloudflaredDir() string {
@@ -218,9 +219,22 @@ func installService() error {
 			return err
 		}
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
-		exec.Command("launchctl", "bootout", domain+"/"+label).Run() // absent on first install
-		if out, err := exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err != nil {
-			return fmt.Errorf("launchctl: %s", strings.TrimSpace(string(out)))
+		target := domain + "/" + label
+		exec.Command("launchctl", "bootout", target).Run() // absent on first install
+		// bootout returns before the old instance is gone, and bootstrap fails
+		// with "Input/output error" until it is.
+		for i := 0; i < 50 && exec.Command("launchctl", "print", target).Run() == nil; i++ {
+			time.Sleep(200 * time.Millisecond)
+		}
+		var out []byte
+		for attempt := 0; ; attempt++ {
+			if out, err = exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err == nil {
+				break
+			}
+			if attempt == 4 {
+				return fmt.Errorf("launchctl: %s", strings.TrimSpace(string(out)))
+			}
+			time.Sleep(time.Second)
 		}
 		fmt.Println("Installed the daemon as a login service (launchd). Log:", logPath)
 		return nil
