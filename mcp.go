@@ -53,7 +53,7 @@ var mcpTools = []object{
 			"name":         prop("string", "Service name"),
 			"after_id":     prop("integer", "Only entries with a larger id"),
 			"tail":         prop("integer", "At most this many of the newest entries. Default 50."),
-			"sources":      object{"type": "array", "items": object{"type": "string", "enum": []string{"stdout", "stderr", "browser", "system"}}, "description": "Only entries from these sources"},
+			"sources":      object{"type": "array", "items": object{"type": "string", "enum": []string{"stdout", "stderr", "browser", "action", "system"}}, "description": "Only entries from these sources"},
 			"wait_seconds": prop("number", "If nothing matches yet, wait up to this long for an entry. Maximum 300."),
 		}},
 		"outputSchema": object{"type": "object", "properties": object{
