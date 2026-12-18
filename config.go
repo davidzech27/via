@@ -89,7 +89,7 @@ var nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 var reserved = map[string]bool{
 	"setup": true, "daemon": true, "ls": true, "list": true, "logs": true, "url": true,
-	"stop": true, "start": true, "restart": true, "rm": true, "status": true, "help": true, "version": true, "mcp": true, "protect": true,
+	"stop": true, "start": true, "restart": true, "rm": true, "status": true, "help": true, "version": true, "mcp": true, "protect": true, "action": true,
 }
 
 func validName(name string) error {

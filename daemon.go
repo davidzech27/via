@@ -185,6 +185,60 @@ func controlAPI(m *Manager, cfg *Config) http.Handler {
 		}
 		writeJSONResponse(w, 200, app.info(cfg))
 	})
+	mux.HandleFunc("PUT /apps/{name}/actions/{action}", func(w http.ResponseWriter, r *http.Request) {
+		app := find(w, r)
+		if app == nil {
+			return
+		}
+		var action ActionSpec
+		if err := json.NewDecoder(r.Body).Decode(&action); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		action.Name = r.PathValue("action")
+		if !nameRE.MatchString(action.Name) {
+			fail(w, 400, fmt.Sprintf("%q cannot be an action name: use lowercase letters, digits and hyphens", action.Name))
+			return
+		}
+		if len(action.Argv) == 0 || action.Argv[0] == "" {
+			fail(w, 400, "a command is required")
+			return
+		}
+		if err := m.PutAction(app, action); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		writeJSONResponse(w, 200, app.info(cfg))
+	})
+	mux.HandleFunc("DELETE /apps/{name}/actions/{action}", func(w http.ResponseWriter, r *http.Request) {
+		app := find(w, r)
+		if app == nil {
+			return
+		}
+		found, err := m.RemoveAction(app, r.PathValue("action"))
+		if err != nil {
+			fail(w, 500, err.Error())
+		} else if !found {
+			fail(w, 404, fmt.Sprintf("%s has no action named %q", app.spec.Name, r.PathValue("action")))
+		} else {
+			writeJSONResponse(w, 200, app.info(cfg))
+		}
+	})
+	// Runs the action and answers when it has finished.
+	mux.HandleFunc("POST /apps/{name}/actions/{action}", func(w http.ResponseWriter, r *http.Request) {
+		app := find(w, r)
+		if app == nil {
+			return
+		}
+		done, err := m.StartAction(app, r.PathValue("action"), "the command line")
+		if errors.Is(err, errActionRunning) {
+			fail(w, 409, r.PathValue("action")+" is already running")
+		} else if err != nil {
+			fail(w, 404, err.Error())
+		} else {
+			writeJSONResponse(w, 200, <-done)
+		}
+	})
 	mux.HandleFunc("GET /apps/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
 		app := find(w, r)
 		if app == nil {

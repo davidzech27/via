@@ -29,6 +29,14 @@ const help = `via — run commands as services, each at its own subdomain
   via stop|start|restart <name>
   via rm <name>             Stop a service and forget it
 
+  via action <name> <action> [--restart] <command…>
+                            Record a command as a button on the index page. It runs
+                            in the service's directory and environment; --restart
+                            restarts the service when the command exits 0
+  via action <name> <action>         Run it now and print its output
+  via action <name> <action> --rm    Forget it
+  via action <name>                  List a service's actions
+
   via setup <domain>        Connect a Cloudflare domain and install the daemon
   via protect <email>       Put a Cloudflare login in front of the domain,
                             letting in only that email address
@@ -44,7 +52,7 @@ Options for ` + "`via <name> <command…>`" + `
 Options for ` + "`via logs`" + `
   -f             Keep following        -n N   Start from the last N entries (default 50)
 
-Add --json to run, ls, logs, url, stop, start or restart for machine-readable output.
+Add --json to run, ls, logs, url, stop, start, restart or action for machine-readable output.
 Exit status: 0 ready, 1 error or the command crashed, 2 still starting at the timeout.
 `
 
@@ -238,6 +246,8 @@ func run(args []string) error {
 		return nil
 	case "logs":
 		return runLogs(rest)
+	case "action":
+		return runAction(rest)
 	case "mcp":
 		return runMCP(os.Stdin, os.Stdout)
 	}
@@ -245,6 +255,108 @@ func run(args []string) error {
 		return fmt.Errorf("unknown option %s. Run `via help`", command)
 	}
 	return runRegister(command, rest)
+}
+
+func runAction(args []string) error {
+	const usage = "usage: via action <name> [<action> [--restart] [<command…>]] [--rm]"
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return errors.New(usage)
+	}
+	name, args := args[0], args[1:]
+	if len(args) == 0 || (len(args) == 1 && args[0] == "--json") {
+		var info AppInfo
+		if err := call("GET", "/apps/"+name, nil, &info); err != nil {
+			return err
+		}
+		if len(args) == 1 {
+			printJSON(info.Actions)
+			return nil
+		}
+		if len(info.Actions) == 0 {
+			fmt.Printf("%s has no actions. Record one with: via action %s <action> <command…>\n", name, name)
+			return nil
+		}
+		table := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(table, "ACTION\tSTATUS\tTHEN\tCOMMAND")
+		for _, action := range info.Actions {
+			then := "-"
+			if action.Restart {
+				then = "restart"
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", action.Name, action.Status, then, strings.Join(action.Command, " "))
+		}
+		return table.Flush()
+	}
+	if strings.HasPrefix(args[0], "-") {
+		return errors.New(usage)
+	}
+	action, args := args[0], args[1:]
+	path := "/apps/" + name + "/actions/" + action
+	// Options come before the command, so the command keeps its own flags.
+	var restart, remove, asJSON bool
+	for len(args) > 0 {
+		switch args[0] {
+		case "--restart":
+			restart = true
+		case "--rm":
+			remove = true
+		case "--json":
+			asJSON = true
+		default:
+			if strings.HasPrefix(args[0], "-") {
+				return fmt.Errorf("unknown option %s. %s", args[0], usage)
+			}
+			goto parsed
+		}
+		args = args[1:]
+	}
+parsed:
+	switch {
+	case remove:
+		if restart || len(args) > 0 {
+			return errors.New(usage)
+		}
+		if err := call("DELETE", path, nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("removed", action, "from", name)
+		return nil
+	case len(args) > 0:
+		var info AppInfo
+		if err := call("PUT", path, ActionSpec{Argv: args, Restart: restart}, &info); err != nil {
+			return err
+		}
+		if asJSON {
+			printJSON(info.Actions)
+			return nil
+		}
+		fmt.Printf("%s has a %s button on the index page", name, action)
+		if restart {
+			fmt.Printf("; %s restarts when it succeeds", name)
+		}
+		fmt.Println()
+		return nil
+	case restart:
+		return errors.New("--restart needs a command: via action " + name + " " + action + " --restart <command…>")
+	}
+	var result ActionResult
+	if err := call("POST", path, nil, &result); err != nil {
+		return err
+	}
+	if asJSON {
+		printJSON(result)
+	} else {
+		for _, line := range result.Output {
+			fmt.Println(line)
+		}
+	}
+	if result.ExitCode != 0 {
+		return &exitError{1, fmt.Sprintf("%s failed (exit %d)", action, result.ExitCode)}
+	}
+	if !asJSON && result.Restarted {
+		fmt.Println("restarted", name)
+	}
+	return nil
 }
 
 func runLogs(args []string) error {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -362,5 +364,141 @@ func TestIndexStopAndStart(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 404 {
 		t.Errorf("control path on a service subdomain: %d", rec.Code)
+	}
+}
+
+func TestActions(t *testing.T) {
+	s := testServer(t, &Config{Domain: "example.com", Port: 7180, Public: true}, nil)
+	app := s.m.Get("web")
+	dir := t.TempDir()
+	app.spec.Argv, app.spec.Env, app.spec.Cwd = []string{"sleep", "60"}, append(os.Environ(), "VIA_ACTION_TEST=from-the-service"), dir
+	t.Cleanup(s.m.StopAll)
+	run := func(name string) ActionResult {
+		t.Helper()
+		done, err := s.m.StartAction(app, name, "a test")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		select {
+		case result := <-done:
+			return result
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not finish", name)
+			return ActionResult{}
+		}
+	}
+	status := func(name string) string {
+		for _, action := range app.info(s.cfg).Actions {
+			if action.Name == name {
+				return action.Status
+			}
+		}
+		return "missing"
+	}
+	put := func(action ActionSpec) {
+		t.Helper()
+		if err := s.m.PutAction(app, action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(ActionSpec{Name: "where", Argv: []string{"sh", "-c", "pwd; echo $VIA_ACTION_TEST; echo warning >&2"}})
+	put(ActionSpec{Name: "bad", Argv: []string{"sh", "-c", "exit 3"}, Restart: true})
+	put(ActionSpec{Name: "missing-binary", Argv: []string{"/no/such/command"}})
+	put(ActionSpec{Name: "again", Argv: []string{"true"}, Restart: true})
+
+	// It runs in the service's directory and environment, and its output is logged.
+	result := run("where")
+	if realDir, _ := filepath.EvalSymlinks(dir); result.ExitCode != 0 || result.Restarted || len(result.Output) != 4 || result.Output[1] != realDir || result.Output[2] != "from-the-service" || result.Output[3] != "warning" {
+		t.Errorf("where: %+v", result)
+	}
+	if got := status("where"); got != "idle" {
+		t.Errorf("status after success: %s", got)
+	}
+
+	// A failure leaves the service alone and is shown until the next success.
+	if err := s.m.SetStopped(app, false); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); app.info(s.cfg).PID == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	pid := app.info(s.cfg).PID
+	if result := run("bad"); result.ExitCode != 3 || result.Restarted {
+		t.Errorf("bad: %+v", result)
+	}
+	if result := run("missing-binary"); result.ExitCode == 0 {
+		t.Errorf("missing-binary: %+v", result)
+	}
+	if got := app.info(s.cfg).PID; got != pid || pid == 0 {
+		t.Errorf("a failed action restarted the service: pid %d -> %d", pid, got)
+	}
+	if got := status("bad"); got != "failed" {
+		t.Errorf("status after failure: %s", got)
+	}
+
+	// Success with --restart replaces the process.
+	if result := run("again"); result.ExitCode != 0 || !result.Restarted {
+		t.Errorf("again: %+v", result)
+	}
+	for deadline := time.Now().Add(5 * time.Second); app.info(s.cfg).PID == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	if got := app.info(s.cfg).PID; got == pid || got == 0 {
+		t.Errorf("after a restarting action: pid %d -> %d", pid, got)
+	}
+
+	// A stopped service stays stopped.
+	if err := s.m.SetStopped(app, true); err != nil {
+		t.Fatal(err)
+	}
+	if result := run("again"); result.ExitCode != 0 || result.Restarted || app.info(s.cfg).Status != "stopped" {
+		t.Errorf("again on a stopped service: %+v, %s", result, app.info(s.cfg).Status)
+	}
+
+	// One action does not run twice at once.
+	put(ActionSpec{Name: "slow", Argv: []string{"sleep", "0.5"}})
+	first, err := s.m.StartAction(app, "slow", "a test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.StartAction(app, "slow", "a test"); !errors.Is(err, errActionRunning) {
+		t.Errorf("second run: %v", err)
+	}
+	if got := status("slow"); got != "running" {
+		t.Errorf("status while running: %s", got)
+	}
+	<-first
+
+	// The index page can run an action by name, and only from its own origin.
+	h := s.handler(true)
+	post := func(path, origin string) int {
+		req := httptest.NewRequest("POST", "https://example.com"+path, strings.NewReader(`{"argv":["touch","pwned"]}`))
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := post("/__via/apps/web/actions/where", "https://web.example.com"); code != 403 {
+		t.Errorf("action from a sibling service: %d", code)
+	}
+	if code := post("/__via/apps/web/actions/nope", "https://example.com"); code != 404 {
+		t.Errorf("unknown action: %d", code)
+	}
+	if code := post("/__via/apps/web/actions/where", "https://example.com"); code != 200 {
+		t.Errorf("action from the index page: %d", code)
+	}
+	for deadline := time.Now().Add(5 * time.Second); status("where") == "running" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+		t.Error("the index page defined a command")
+	}
+
+	// Registering the service again keeps its actions; removing one forgets it.
+	if _, err := s.m.Put(AppSpec{Name: "web", Argv: []string{"sleep", "60"}, Cwd: dir, Env: os.Environ()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(app.info(s.cfg).Actions); got != 5 {
+		t.Errorf("actions after registering again: %d", got)
+	}
+	if found, err := s.m.RemoveAction(app, "bad"); !found || err != nil || status("bad") != "missing" {
+		t.Errorf("remove: %v %v", found, err)
 	}
 }

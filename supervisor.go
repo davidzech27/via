@@ -25,51 +25,54 @@ const (
 
 // AppSpec is what `via <name> <command…>` records; it survives daemon restarts.
 type AppSpec struct {
-	Name    string   `json:"name"`
-	Argv    []string `json:"argv"`
-	Cwd     string   `json:"cwd"`
-	Env     []string `json:"env"`
-	Port    int      `json:"port,omitempty"`
-	Stopped bool     `json:"stopped,omitempty"`
+	Name    string       `json:"name"`
+	Argv    []string     `json:"argv"`
+	Cwd     string       `json:"cwd"`
+	Env     []string     `json:"env"`
+	Port    int          `json:"port,omitempty"`
+	Stopped bool         `json:"stopped,omitempty"`
+	Actions []ActionSpec `json:"actions,omitempty"`
 }
 
 type LogEntry struct {
 	ID     int64     `json:"id"`
 	Time   time.Time `json:"time"`
-	Source string    `json:"source"` // stdout, stderr, browser, system
+	Source string    `json:"source"` // stdout, stderr, browser, action, system
 	Level  string    `json:"level,omitempty"`
 	Text   string    `json:"text"`
 }
 
 type AppInfo struct {
-	Name     string   `json:"name"`
-	Status   string   `json:"status"` // starting, ready, crashed, stopped
-	Command  []string `json:"command"`
-	Cwd      string   `json:"cwd"`
-	PID      int      `json:"pid,omitempty"`
-	Port     int      `json:"port,omitempty"`
-	URL      string   `json:"url,omitempty"`
-	LocalURL string   `json:"localUrl"`
-	Restarts int      `json:"restarts"`
+	Name     string       `json:"name"`
+	Status   string       `json:"status"` // starting, ready, crashed, stopped
+	Command  []string     `json:"command"`
+	Cwd      string       `json:"cwd"`
+	PID      int          `json:"pid,omitempty"`
+	Port     int          `json:"port,omitempty"`
+	URL      string       `json:"url,omitempty"`
+	LocalURL string       `json:"localUrl"`
+	Restarts int          `json:"restarts"`
+	Actions  []ActionInfo `json:"actions"`
 }
 
 type App struct {
-	mu       sync.Mutex
-	spec     AppSpec
-	status   string
-	pid      int
-	target   *url.URL
-	probing  bool
-	gen      int
-	done     chan struct{} // closed when the current process has exited
-	wake     chan struct{} // closed to interrupt a restart delay
-	logs     []LogEntry
-	nextID   int64
-	changed  chan struct{} // closed whenever a log entry is added
-	file     *os.File
-	fileSize int64
-	filePath string
-	restarts int
+	mu           sync.Mutex
+	spec         AppSpec
+	status       string
+	pid          int
+	target       *url.URL
+	probing      bool
+	gen          int
+	done         chan struct{} // closed when the current process has exited
+	wake         chan struct{} // closed to interrupt a restart delay
+	logs         []LogEntry
+	nextID       int64
+	changed      chan struct{} // closed whenever a log entry is added
+	file         *os.File
+	fileSize     int64
+	filePath     string
+	restarts     int
+	actionStatus map[string]string // action name -> running or failed; idle when absent
 }
 
 func newApp(spec AppSpec, logDir string) *App {
@@ -283,7 +286,7 @@ func (a *App) info(cfg *Config) AppInfo {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	info := AppInfo{Name: a.spec.Name, Status: a.status, Command: a.spec.Argv, Cwd: a.spec.Cwd, PID: a.pid, Restarts: a.restarts,
-		URL: cfg.publicURL(a.spec.Name), LocalURL: cfg.localURL(a.spec.Name)}
+		URL: cfg.publicURL(a.spec.Name), LocalURL: cfg.localURL(a.spec.Name), Actions: a.actionInfos()}
 	if a.target != nil {
 		fmt.Sscanf(a.target.Port(), "%d", &info.Port)
 	}
@@ -353,12 +356,14 @@ func (m *Manager) List() []*App {
 	return list
 }
 
-// Put registers a command under a name, replacing and restarting any previous one.
+// Put registers a command under a name, replacing and restarting any previous
+// one. Actions recorded for the name are kept.
 func (m *Manager) Put(spec AppSpec) (*App, error) {
 	a := m.Get(spec.Name)
 	if a != nil {
 		a.Stop()
 		a.mu.Lock()
+		spec.Actions = a.spec.Actions
 		a.spec, a.restarts = spec, 0
 		a.mu.Unlock()
 	} else {

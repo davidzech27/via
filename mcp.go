@@ -26,6 +26,7 @@ var appSchema = object{"type": "object", "properties": object{
 	"url":        prop("string", "Public address; requires a Cloudflare Access login"),
 	"localUrl":   prop("string", "Address on this machine; needs no login. Fetch this one."),
 	"restarts":   prop("integer", "Times the command has exited and been restarted"),
+	"actions":    object{"type": "array", "items": object{"type": "object"}, "description": "Commands recorded with `via action`, each with name, command, restart and status"},
 	"recentLogs": object{"type": "array", "items": object{"type": "object"}, "description": "Last log entries, included when the command crashed"},
 }}
 
@@ -57,7 +58,7 @@ var mcpTools = []object{
 		}},
 		"outputSchema": object{"type": "object", "properties": object{
 			"entries": object{"type": "array", "items": object{"type": "object", "properties": object{
-				"id": prop("integer", ""), "time": prop("string", ""), "source": prop("string", "stdout, stderr, browser or system"),
+				"id": prop("integer", ""), "time": prop("string", ""), "source": prop("string", "stdout, stderr, browser, action or system"),
 				"level": prop("string", "For browser entries: log, info, warn, error or debug"), "text": prop("string", "")}}},
 			"last_id": prop("integer", "Pass as after_id next time")}},
 		"annotations": object{"readOnlyHint": true}},

@@ -7,7 +7,7 @@ via grafana grafana-server      # https://grafana.example.com
 via docs bun dev                # https://docs.example.com
 ```
 
-The first argument is the service name and becomes the subdomain. The bare domain shows an index of every service with its status and logs. Each service can be stopped and started from that page. Services keep running after you close the terminal and come back when the machine restarts.
+The first argument is the service name and becomes the subdomain. The bare domain shows an index of every service with its status and logs. Each service can be stopped and started from that page, and commands you record for it, such as `git pull`, appear there as buttons. Services keep running after you close the terminal and come back when the machine restarts.
 
 via is the successor to [tsproxy](https://github.com/davidzech27/tsproxy), rebuilt around subdomains: each app has its own origin, so cookies, storage, service workers and root-relative URLs need no special handling.
 
@@ -94,6 +94,25 @@ via finds the port by inspecting the command's process tree, so nothing needs co
 
 Logs combine stdout, stderr, and the browser: via injects a small script into HTML pages that forwards `console` output, uncaught errors and unhandled rejections. The last 1,000 entries per service are kept in memory and in `~/.via/logs`.
 
+## Actions
+
+An action is a command recorded for a service. It appears as a button on the index page, so a pull or a migration can be run from a browser.
+
+```sh
+via action api pull --restart git pull --ff-only    # a "pull" button; api restarts if the pull succeeds
+via action api migrate bun run migrate              # a "migrate" button; api keeps running
+via action api                                      # list api's actions
+via action api pull                                 # run it now and print its output
+via action api pull --rm                            # forget it
+```
+
+The command runs in the service's working directory and environment, without a shell, and its output goes to the service's log under the source `action`. Options go before the command. Recording an existing name replaces its command, and registering the service again keeps its actions.
+
+- `--restart` restarts the service only when the command exits 0. A failed command leaves the running service alone, and a stopped service stays stopped.
+- A button whose last run failed turns red until the action succeeds or is recorded again.
+- One action runs at most once at a time, and is stopped after 10 minutes.
+- The index page can only run an action by name. It cannot define or change a command; that takes a terminal on the machine.
+
 ## For agents
 
 ### MCP
@@ -119,7 +138,7 @@ Every command is non-interactive, and `--json` gives structured output.
 
 ```sh
 via web --json bun dev        # waits until the app answers, then prints {"status","url","localUrl","port",…}
-via logs web --json -n 100    # one JSON object per line; source is stdout, stderr, browser or system
+via logs web --json -n 100    # one JSON object per line; source is stdout, stderr, browser, action or system
 via ls --json
 ```
 

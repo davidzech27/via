@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -153,7 +154,9 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// control lets the index page stop and start a service. Every service runs on
+// control lets the index page stop and start a service and run its actions.
+// It never accepts a command: an action is defined with `via action` in a
+// terminal and only named here. Every service runs on
 // a sibling subdomain whose scripts could send this request with the visitor's
 // login attached, so it is accepted only when the browser says it came from
 // the index page itself.
@@ -168,6 +171,16 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, name, action st
 		return
 	}
 	app := s.m.Get(name)
+	if actionName, ok := strings.CutPrefix(action, "actions/"); ok && app != nil {
+		if _, err := s.m.StartAction(app, actionName, "the index page"); errors.Is(err, errActionRunning) {
+			http.Error(w, "via: "+actionName+" is already running", http.StatusConflict)
+		} else if err != nil {
+			http.NotFound(w, r)
+		} else {
+			writeJSONResponse(w, 200, app.info(s.cfg))
+		}
+		return
+	}
 	if app == nil || (action != "stop" && action != "start") {
 		http.NotFound(w, r)
 		return

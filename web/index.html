@@ -13,16 +13,18 @@
   h1{font-size:clamp(40px,9vw,68px);font-weight:500;letter-spacing:-.05em;margin:56px 0 20px}
   .count{font:12px ui-monospace,Menlo,monospace;color:var(--dim);padding-bottom:14px;border-bottom:1px solid var(--line)}
   .app{border-bottom:1px solid var(--line)}
-  .row{display:flex;align-items:center;gap:14px;padding:20px 4px}
+  .row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;padding:20px 4px}
   .row:hover{background:var(--hover)}
   .dot{width:9px;height:9px;border-radius:50%;background:var(--dim);flex:none}
   .ready .dot{background:var(--ok)}.starting .dot{background:var(--warn)}.crashed .dot{background:var(--bad)}
-  a.name{flex:1;font-size:21px;font-weight:500;letter-spacing:-.02em;color:inherit;text-decoration:none;overflow-wrap:anywhere}
+  a.name{flex:1;min-width:120px;font-size:21px;font-weight:500;letter-spacing:-.02em;color:inherit;text-decoration:none;overflow-wrap:anywhere}
   .meta{font:12px ui-monospace,Menlo,monospace;color:var(--dim);text-align:right}
   button{font:12px ui-monospace,Menlo,monospace;color:var(--dim);background:none;border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
   button:hover{color:var(--fg)}button:disabled{opacity:.5;cursor:default}.power{min-width:58px}
+  .buttons{display:flex;gap:6px;flex-wrap:wrap}.actions{display:contents}.actions button{color:var(--fg);border-color:var(--dim)}.actions button.failed{color:var(--bad);border-color:var(--bad)}
+  .sep{width:1px;background:var(--line);margin:0 4px}
   pre{margin:0 0 20px;padding:12px;max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:8px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-  .error{color:var(--bad)}.warn{color:var(--warn)}.system{color:var(--dim)}.src{color:var(--dim)}
+  .system{color:var(--dim)}.error{color:var(--bad)}.warn{color:var(--warn)}.src{color:var(--dim)}
   .empty{padding:28px 0;color:var(--dim);font-size:14px;line-height:1.8}code{font:13px ui-monospace,Menlo,monospace;color:var(--fg)}
 </style>
 </head>
@@ -36,6 +38,7 @@
 </main>
 <script>
 const open = new Map(); // name -> {after, pre}
+const pending = new Set(); // "service/action" between the click and the daemon's answer
 const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
 function link(name) {
   // Works on the public domain and on the local *.localhost port alike.
@@ -57,13 +60,22 @@ async function refresh() {
       toggle.onclick = () => toggleLogs(app.name, node);
       const power = el('button', { className: 'power' });
       power.onclick = () => setRunning(app.name, power);
-      node = el('div', {}, el('div', { className: 'row' }, el('span', { className: 'dot' }), el('a', { className: 'name', textContent: app.name, href: link(app.name) }), el('span', { className: 'meta' }), power, toggle));
+      node = el('div', {}, el('div', { className: 'row' }, el('span', { className: 'dot' }), el('a', { className: 'name', textContent: app.name, href: link(app.name) }), el('span', { className: 'meta' }), el('span', { className: 'buttons' }, el('span', { className: 'actions' }), power, toggle)));
       node.dataset.name = app.name;
       list.append(node);
     }
     node.className = 'app ' + app.status;
     node.querySelector('.meta').textContent = app.status + (app.port ? ` :${app.port}` : '');
     node.querySelector('.row').title = app.command.join(' ');
+    // Actions are recorded with `via action`; this page can only run them.
+    node.querySelector('.actions').replaceChildren(...app.actions.map(action => {
+      const running = action.status === 'running' || pending.has(app.name + '/' + action.name);
+      const failed = !running && action.status === 'failed';
+      const button = el('button', { textContent: action.name + (running ? '…' : failed ? ' ✕' : ''), disabled: running, className: failed ? 'failed' : '' });
+      button.title = action.command.join(' ') + (action.restart ? `\nthen restart ${app.name}` : '') + (failed ? '\nthe last run failed; see logs' : '');
+      button.onclick = () => runAction(app.name, action.name, node);
+      return button;
+    }), ...(app.actions.length ? [el('span', { className: 'sep' })] : []));
     const power = node.querySelector('.power');
     if (!power.disabled) power.textContent = app.status === 'stopped' ? 'start' : 'stop';
   }
@@ -79,6 +91,18 @@ async function setRunning(name, button) {
     if (!response.ok) alert((await response.text()).trim() || `Could not ${action} ${name}`);
   } catch { alert(`Could not ${action} ${name}: no connection`); }
   button.disabled = false;
+  refresh();
+}
+async function runAction(name, action, node) {
+  const key = name + '/' + action;
+  pending.add(key);
+  if (!open.has(name)) toggleLogs(name, node); // the output goes to the service's log
+  refresh();
+  try {
+    const response = await fetch(`/__via/apps/${encodeURIComponent(name)}/actions/${encodeURIComponent(action)}`, { method: 'POST' });
+    if (!response.ok) alert((await response.text()).trim() || `Could not run ${action} for ${name}`);
+  } catch { alert(`Could not run ${action} for ${name}: no connection`); }
+  pending.delete(key);
   refresh();
 }
 function toggleLogs(name, node) {
